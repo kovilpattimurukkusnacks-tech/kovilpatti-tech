@@ -1,7 +1,8 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
-import { Box } from '@mui/material'
+import { Box, ButtonBase } from '@mui/material'
 import StarIcon from '@mui/icons-material/Star'
+import ExpandMoreIcon from '@mui/icons-material/ExpandMore'
 import { useActiveSpecials } from '../hooks/useStockRequests'
 import { useApp } from '../context/AppContext'
 import { formatSpecialLabel } from '../utils/formatSpecialLabel'
@@ -22,6 +23,11 @@ import { formatSpecialLabel } from '../utils/formatSpecialLabel'
  *   • Inventory → own godown's specials
  *   • Admin     → tenant-wide
  *
+ * Collapsed to a one-line status summary by default (31-Dec-2026, client
+ * req): with 38 open specials the chips filled the screen and hid the
+ * request being packed. "View all" opens the chips in a height-capped,
+ * scrollable panel.
+ *
  * Row click → jumps to the request detail page under the caller's role
  * prefix so the row opens the right detail (shop vs inventory vs admin
  * detail pages read the same DTO but live at different routes).
@@ -29,6 +35,7 @@ import { formatSpecialLabel } from '../utils/formatSpecialLabel'
 export function ActiveSpecialsBanner() {
   const { data, isLoading } = useActiveSpecials()
   const { currentUser } = useApp()
+  const [expanded, setExpanded] = useState(false)
 
   // Detail-page prefix per role. Kept in the component (not the hook)
   // because the same data set gets rendered under three different route
@@ -41,6 +48,19 @@ export function ActiveSpecialsBanner() {
       default:          return '/shop/requests'
     }
   }, [currentUser?.role])
+
+  // Still-to-act-on statuses first, Dispatched last. Array.sort is stable,
+  // so the server's oldest-first order holds within each status.
+  const sorted = useMemo(
+    () => [...(data ?? [])].sort((a, b) => statusRank(a.status) - statusRank(b.status)),
+    [data],
+  )
+
+  const statusCounts = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const s of sorted) counts.set(s.status, (counts.get(s.status) ?? 0) + 1)
+    return [...counts]
+  }, [sorted])
 
   if (isLoading) return null
   if (!data || data.length === 0) return null
@@ -57,7 +77,8 @@ export function ActiveSpecialsBanner() {
         py: 1,
         display: 'flex',
         alignItems: 'center',
-        gap: 1.25,
+        columnGap: 1.25,
+        rowGap: 0.5,
         flexWrap: 'wrap',
         // Soft shadow anchors the sticky strip visually when content
         // scrolls beneath it.
@@ -68,11 +89,56 @@ export function ActiveSpecialsBanner() {
       <Box sx={{ fontWeight: 800, fontSize: 13, color: '#7C4A00', letterSpacing: 0.3 }}>
         {data.length} Special Request{data.length === 1 ? '' : 's'} open
       </Box>
-      <Box sx={{ flex: 1, minWidth: 0, display: 'flex', gap: 0.75, flexWrap: 'wrap' }}>
-        {data.map(s => (
+      {statusCounts.map(([status, count]) => (
+        <Box
+          key={status}
+          component="span"
+          sx={{ fontWeight: 700, fontSize: 12, color: statusColor(status) }}
+        >
+          · {count} {status}
+        </Box>
+      ))}
+      <ButtonBase
+        onClick={() => setExpanded(v => !v)}
+        aria-expanded={expanded}
+        aria-controls="active-specials-list"
+        sx={{
+          ml: 'auto',
+          px: 1,
+          py: 0.25,
+          borderRadius: 1,
+          fontWeight: 700,
+          fontSize: 12,
+          color: '#7C4A00',
+          '&:hover': { bgcolor: '#FFE9A6' },
+          '&.Mui-focusVisible': { outline: '2px solid #7C4A00' },
+        }}
+      >
+        {expanded ? 'Hide' : 'View all'}
+        <ExpandMoreIcon
+          fontSize="small"
+          sx={{ transform: expanded ? 'rotate(180deg)' : 'none', transition: 'transform 150ms' }}
+        />
+      </ButtonBase>
+      <Box
+        id="active-specials-list"
+        sx={{
+          display: expanded ? 'flex' : 'none',
+          flexBasis: '100%',
+          minWidth: 0,
+          gap: 0.75,
+          flexWrap: 'wrap',
+          // Capped so the sticky strip can never cover the page again,
+          // however many specials are open.
+          maxHeight: 'min(200px, 40vh)',
+          overflowY: 'auto',
+        }}
+      >
+        {sorted.map(s => (
           <Link
             key={s.id}
             to={`${detailPrefix}/${s.id}`}
+            onClick={() => setExpanded(false)}
             style={{ textDecoration: 'none' }}
           >
             <Box
@@ -139,6 +205,18 @@ export function ActiveSpecialsBanner() {
       </Box>
     </Box>
   )
+}
+
+// Banner order: what still needs action first, Dispatched (only awaiting the
+// shop's Received) last. Unknown statuses sit just ahead of Dispatched.
+function statusRank(status: string): number {
+  switch (status) {
+    case 'Pending':    return 0
+    case 'Approved':   return 1
+    case 'On-Hold':    return 2
+    case 'Dispatched': return 4
+    default:           return 3
+  }
 }
 
 // Amber-family tints per lifecycle stage. Match the STATUS_COLOR mapping
